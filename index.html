@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="no">
+<head>
+  <meta charset="UTF-8">
+  <title>Buss nå</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <style>
+    body {
+      font-family: system-ui, sans-serif;
+      padding: 16px;
+      background: #111;
+      color: white;
+    }
+
+    h1 {
+      font-size: 18px;
+      margin-bottom: 10px;
+    }
+
+    .bus {
+      font-size: 20px;
+      margin: 6px 0;
+    }
+
+    .line {
+      font-weight: bold;
+    }
+
+    .time {
+      color: #aaa;
+    }
+  </style>
+</head>
+<body>
+
+<h1 id="status">Henter posisjon...</h1>
+<div id="result"></div>
+
+<script>
+async function hentData() {
+  document.getElementById("status").textContent = "Finner deg...";
+
+  navigator.geolocation.getCurrentPosition(async (pos) => {
+    const lat = pos.coords.latitude;
+    const lon = pos.coords.longitude;
+
+    // 1. Finn nærmeste stopp
+    const stopsRes = await fetch("https://api.entur.io/journey-planner/v3/graphql", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "ET-Client-Name": "test-app"
+      },
+      body: JSON.stringify({
+        query: `
+        {
+          nearest(
+            latitude: ${lat},
+            longitude: ${lon},
+            maximumDistance: 500,
+            maximumResults: 3
+          ) {
+            edges {
+              node {
+                place {
+                  ... on StopPlace {
+                    id
+                    name
+                  }
+                }
+              }
+            }
+          }
+        }
+        `
+      })
+    });
+
+    const stopsData = await stopsRes.json();
+
+    const stops = stopsData.data.nearest.edges.map(e => e.node.place);
+
+    if (!stops.length) {
+      document.getElementById("status").textContent = "Fant ingen stopp";
+      return;
+    }
+
+    document.getElementById("status").textContent = "Henter avganger...";
+
+    // 2. Hent avganger for stoppene
+    const ids = stops.map(s => `"${s.id}"`).join(",");
+
+    const depRes = await fetch("https://api.entur.io/journey-planner/v3/graphql", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "ET-Client-Name": "test-app"
+      },
+      body: JSON.stringify({
+        query: `
+        {
+          stopPlaces(ids: [${ids}]) {
+            estimatedCalls(timeRange: 3600, numberOfDepartures: 50) {
+              expectedDepartureTime
+              destinationDisplay {
+                frontText
+              }
+              serviceJourney {
+                line {
+                  publicCode
+                }
+              }
+            }
+          }
+        }
+        `
+      })
+    });
+
+    const depData = await depRes.json();
+
+    let departures = [];
+
+    depData.data.stopPlaces.forEach(sp => {
+      departures = departures.concat(sp.estimatedCalls);
+    });
+
+    // 3. Filtrer: én per linje + retning
+    const grupper = {};
+
+    departures.forEach(dep => {
+      const linje = dep.serviceJourney.line.publicCode;
+      const retning = dep.destinationDisplay.frontText;
+      const tid = new Date(dep.expectedDepartureTime).getTime();
+
+      const key = linje + "-" + retning;
+
+      if (!grupper[key] || tid < grupper[key].tid) {
+        grupper[key] = { linje, retning, tid };
+      }
+    });
+
+    const resultat = Object.values(grupper)
+      .sort((a, b) => a.tid - b.tid)
+      .slice(0, 10);
+
+    // 4. Vis
+    const now = Date.now();
+    const el = document.getElementById("result");
+    el.innerHTML = "";
+
+    resultat.forEach(r => {
+      const min = Math.round((r.tid - now) / 60000);
+
+      const div = document.createElement("div");
+      div.className = "bus";
+
+      div.innerHTML = `
+        <span class="line">${r.linje}</span>
+        → ${r.retning}
+        <span class="time">– ${min} min</span>
+      `;
+
+      el.appendChild(div);
+    });
+
+    document.getElementById("status").textContent = stops[0].name;
+
+  }, () => {
+    document.getElementById("status").textContent = "Må ha tilgang til posisjon";
+  });
+}
+
+// kjør første gang
+hentData();
+
+// auto refresh
+setInterval(hentData, 15000);
+</script>
+
+</body>
+</html>
